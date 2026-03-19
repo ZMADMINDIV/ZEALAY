@@ -1,0 +1,724 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { 
+  Settings, 
+  Wrench, 
+  Save, 
+  Loader2,
+  LogOut,
+  Upload,
+  CheckCircle2,
+  Package,
+  Zap,
+  Shield,
+  FileText,
+  ChevronRight,
+  Smartphone,
+  ShieldAlert,
+  Eye,
+  EyeOff,
+  Users,
+  UserPlus,
+  UserCheck,
+  UserX,
+  Trash2,
+  PlusCircle
+} from 'lucide-react';
+
+// Firebase Imports
+import { initializeApp } from 'firebase/app';
+import { 
+  getFirestore, 
+  collection, 
+  doc, 
+  onSnapshot, 
+  addDoc, 
+  setDoc,
+  deleteDoc,
+  updateDoc,
+  writeBatch,
+  serverTimestamp
+} from 'firebase/firestore';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+
+// --- FIREBASE SETUP ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'zealay-pricing-v3';
+
+// --- UTILS ---
+const formatCurrency = (amount) => {
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 0,
+  }).format(amount || 0);
+};
+
+export default function App() {
+  // Auth & System State
+  const [user, setUser] = useState(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [activeStaff, setActiveStaff] = useState(null); 
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [pinInput, setPinInput] = useState("");
+  const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [newStaffName, setNewStaffName] = useState("");
+  
+  // App Settings (from Firestore)
+  const [appSettings, setAppSettings] = useState({
+    adminPin: "1234",
+    isAppPublic: true
+  });
+  
+  // Data State
+  const [bikes, setBikes] = useState([]);
+  const [gmaCatalog, setGmaCatalog] = useState([]);
+  const [warrantyCatalog, setWarrantyCatalog] = useState([]);
+  const [staffList, setStaffList] = useState([]);
+  
+  // Selection State
+  const [selectedGroup, setSelectedGroup] = useState('');
+  const [selectedBikeId, setSelectedBikeId] = useState('');
+  const [selectedGmaCodes, setSelectedGmaCodes] = useState([]); 
+  const [addons, setAddons] = useState({
+    warrantyId: 'none',
+    lamc: false,
+    smc: false,
+    bnp: false,
+  });
+
+  // 1. Initial Authentication & Mobile App Headers
+  useEffect(() => {
+    // Inject PWA Meta Tags dynamically for "Real App" feel
+    const metaTags = [
+      { name: 'apple-mobile-web-app-capable', content: 'yes' },
+      { name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' },
+      { name: 'mobile-web-app-capable', content: 'yes' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=cover' },
+      { name: 'theme-color', content: '#0f172a' }
+    ];
+
+    metaTags.forEach(tag => {
+      let element = document.querySelector(`meta[name="${tag.name}"]`);
+      if (!element) {
+        element = document.createElement('meta');
+        element.setAttribute('name', tag.name);
+        document.head.appendChild(element);
+      }
+      element.setAttribute('content', tag.content);
+    });
+
+    // Add CSS to prevent selection and browser-like behaviors
+    const style = document.createElement('style');
+    style.innerHTML = `
+      body { 
+        -webkit-tap-highlight-color: transparent; 
+        -webkit-touch-callout: none; 
+        -webkit-user-select: none; 
+        user-select: none;
+        overscroll-behavior-y: contain; /* Prevent pull-to-refresh glitch */
+      }
+      input, textarea { -webkit-user-select: text; user-select: text; }
+      .custom-scrollbar::-webkit-scrollbar { width: 4px; }
+      .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+      .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+    `;
+    document.head.appendChild(style);
+
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) { console.error("Auth error:", error); }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Settings & Real-time Data Listeners
+  useEffect(() => {
+    if (!user) return;
+    
+    const settingsRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'config');
+    
+    const unsubSettings = onSnapshot(settingsRef, (docSnap) => {
+      if (docSnap.exists()) {
+        setAppSettings(docSnap.data());
+      } else {
+        setDoc(settingsRef, { adminPin: "1234", isAppPublic: true });
+      }
+    }, (err) => console.error("Settings error:", err));
+
+    const bikesRef = collection(db, 'artifacts', appId, 'public', 'data', 'bikes');
+    const unsubBikes = onSnapshot(bikesRef, (s) => setBikes(s.docs.map(d => ({ id: d.id, ...d.data() }))), (err) => console.error(err));
+    
+    const gmaRef = collection(db, 'artifacts', appId, 'public', 'data', 'gma_catalog');
+    const unsubGma = onSnapshot(gmaRef, (s) => setGmaCatalog(s.docs.map(d => ({ id: d.id, ...d.data() }))), (err) => console.error(err));
+    
+    const warRef = collection(db, 'artifacts', appId, 'public', 'data', 'warranty_catalog');
+    const unsubWar = onSnapshot(warRef, (s) => setWarrantyCatalog(s.docs.map(d => ({ id: d.id, ...d.data() }))), (err) => console.error(err));
+
+    const staffRef = collection(db, 'artifacts', appId, 'public', 'data', 'staff');
+    const unsubStaff = onSnapshot(staffRef, (s) => setStaffList(s.docs.map(d => ({ id: d.id, ...d.data() }))), (err) => console.error(err));
+    
+    return () => { 
+      unsubSettings();
+      unsubBikes(); 
+      unsubGma(); 
+      unsubWar();
+      unsubStaff(); 
+    };
+  }, [user]);
+
+  // Handle auto-logout
+  useEffect(() => {
+    if (activeStaff) {
+      const current = staffList.find(s => s.id === activeStaff.id);
+      if (!current || !current.active) {
+        setActiveStaff(null);
+      }
+    }
+  }, [staffList, activeStaff]);
+
+  // Calculations
+  const groups = useMemo(() => [...new Set(bikes.map(b => b.group))], [bikes]);
+  const availableBikes = useMemo(() => bikes.filter(b => b.group === selectedGroup), [bikes, selectedGroup]);
+  const selectedBike = useMemo(() => bikes.find(b => b.id === selectedBikeId), [bikes, selectedBikeId]);
+  
+  const bikeGmaItems = useMemo(() => {
+    if (!selectedBike) return [];
+    return gmaCatalog.filter(item => item.groupLink === selectedBike.group || item.groupLink === 'All');
+  }, [selectedBike, gmaCatalog]);
+
+  const bikeWarrantyOptions = useMemo(() => {
+    if (!selectedBike) return [];
+    const bikeCC = String(selectedBike.cc || '');
+    return warrantyCatalog.filter(w => String(w.ccLink) === bikeCC || w.ccLink === 'All');
+  }, [selectedBike, warrantyCatalog]);
+
+  useEffect(() => {
+    setSelectedGmaCodes([]);
+    setAddons({ warrantyId: 'none', lamc: false, smc: false, bnp: false });
+  }, [selectedBikeId]);
+
+  const selectedGmaItems = useMemo(() => {
+    return selectedGmaCodes.map(code => bikeGmaItems.find(i => i.partCode === code)).filter(Boolean);
+  }, [selectedGmaCodes, bikeGmaItems]);
+
+  const gmaTotal = useMemo(() => selectedGmaItems.reduce((acc, item) => acc + Number(item.price), 0), [selectedGmaItems]);
+  const selectedWarranty = useMemo(() => bikeWarrantyOptions.find(w => w.id === addons.warrantyId), [addons.warrantyId, bikeWarrantyOptions]);
+  const warrantyPrice = selectedWarranty ? Number(selectedWarranty.price) : 0;
+
+  const servicesTotal = useMemo(() => {
+    if (!selectedBike) return 0;
+    let total = 0;
+    if (addons.lamc) total += Number(selectedBike.lamcPrice || 0);
+    if (addons.smc) total += Number(selectedBike.smcPrice || 0);
+    if (addons.bnp) total += Number(selectedBike.bnpPrice || 0);
+    return total;
+  }, [selectedBike, addons]);
+
+  const basicTotal = useMemo(() => {
+    if (!selectedBike) return 0;
+    return (Number(selectedBike.exShowroom) || 0) + (Number(selectedBike.rto) || 0) + (Number(selectedBike.insurance) || 0);
+  }, [selectedBike]);
+
+  const finalOnRoad = basicTotal + gmaTotal + warrantyPrice + servicesTotal;
+
+  // Actions
+  const handleAdminLogin = () => {
+    if (pinInput === appSettings.adminPin) { 
+      setIsAdmin(true); 
+      setShowLoginModal(false); 
+      setPinInput(""); 
+    } else {
+      alert("Invalid Access PIN.");
+    }
+  };
+
+  const updateAppSetting = async (key, value) => {
+    setSaving(true);
+    try {
+      const settingsRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'config');
+      await setDoc(settingsRef, { ...appSettings, [key]: value }, { merge: true });
+    } catch (e) {
+      alert("Failed to update settings.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddStaff = async () => {
+    if (!newStaffName.trim()) return;
+    setSaving(true);
+    try {
+      const staffRef = collection(db, 'artifacts', appId, 'public', 'data', 'staff');
+      await addDoc(staffRef, {
+        name: newStaffName,
+        active: true,
+        createdAt: serverTimestamp()
+      });
+      setNewStaffName("");
+    } catch (e) {
+      alert("Failed to add user.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleStaffStatus = async (staffId, currentStatus) => {
+    try {
+      const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'staff', staffId);
+      await updateDoc(docRef, { active: !currentStatus });
+    } catch (e) {
+      alert("Update failed.");
+    }
+  };
+
+  const removeStaff = async (staffId) => {
+    if (!confirm("Remove this user permanently?")) return;
+    try {
+      const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'staff', staffId);
+      await deleteDoc(docRef);
+    } catch (e) {
+      alert("Delete failed.");
+    }
+  };
+
+  const uploadData = async (type, csvText) => {
+    setSaving(true);
+    try {
+      const lines = csvText.split('\n');
+      const batch = writeBatch(db);
+      const collectionName = type === 'bikes' ? 'bikes' : (type === 'gma' ? 'gma_catalog' : 'warranty_catalog');
+      const targetRef = collection(db, 'artifacts', appId, 'public', 'data', collectionName);
+      
+      for (let i = 1; i < lines.length; i++) {
+        if (!lines[i].trim()) continue;
+        const v = lines[i].split(',').map(item => item.trim());
+        let data = {};
+        if (type === 'bikes') {
+          data = { 
+            name: v[0], group: v[1], cc: v[2], 
+            exShowroom: Number(v[3]), rto: Number(v[4]), insurance: Number(v[5]), 
+            image: v[6], 
+            lamcPrice: Number(v[7] || 0), smcPrice: Number(v[8] || 0), bnpPrice: Number(v[9] || 0),
+            updatedAt: serverTimestamp() 
+          };
+        } else if (type === 'gma') {
+          data = { groupLink: v[0], partCode: v[1], name: v[2], price: Number(v[3]) };
+        } else if (type === 'warranty') {
+          data = { ccLink: v[0], label: v[1], price: Number(v[2]) };
+        }
+        batch.set(doc(targetRef), data);
+      }
+      await batch.commit();
+      alert(`Master Data Updated!`);
+    } catch (e) { console.error(e); alert("Upload Failed."); } finally { setSaving(false); }
+  };
+
+  if (loading) return <div className="min-h-screen flex items-center justify-center bg-slate-900"><Loader2 className="animate-spin text-blue-500 w-12 h-12" /></div>;
+
+  if (!activeStaff && !isAdmin) {
+    const activeUsers = staffList.filter(s => s.active);
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-900 p-6 text-center select-none">
+        <div className="max-w-md w-full space-y-8 animate-in fade-in zoom-in duration-300">
+          <div className="w-20 h-20 bg-blue-500/20 text-blue-500 rounded-3xl flex items-center justify-center mx-auto mb-8 shadow-2xl shadow-blue-500/10">
+            <Users size={40} />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-3xl font-black text-white tracking-tighter">SELECT PROFILE</h1>
+            <p className="text-slate-500 text-xs font-bold uppercase tracking-widest">Authorized Access Only</p>
+          </div>
+          <div className="grid grid-cols-1 gap-3 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
+            {activeUsers.length > 0 ? (
+              activeUsers.map(staff => (
+                <button 
+                  key={staff.id} 
+                  onClick={() => setActiveStaff(staff)}
+                  className="w-full p-6 bg-white/5 border border-white/10 rounded-2xl text-white font-bold text-left hover:bg-white/10 active:scale-95 transition-all flex justify-between items-center group"
+                >
+                  <span className="text-lg">{staff.name}</span>
+                  <ChevronRight size={20} className="text-slate-500 group-hover:text-blue-500 transition-colors" />
+                </button>
+              ))
+            ) : (
+              <div className="p-8 bg-white/5 rounded-2xl border border-white/10 border-dashed">
+                <p className="text-slate-500 text-sm">No active profiles.<br/>Contact Administrator.</p>
+              </div>
+            )}
+          </div>
+          <div className="pt-8">
+            <button onClick={() => setShowLoginModal(true)} className="text-slate-600 text-[10px] font-black uppercase tracking-widest hover:text-white transition-colors">Administrator Console</button>
+          </div>
+        </div>
+        {showLoginModal && <LoginModal pinInput={pinInput} setPinInput={setPinInput} onClose={() => setShowLoginModal(false)} onLogin={handleAdminLogin} />}
+      </div>
+    );
+  }
+
+  if (!appSettings.isAppPublic && !isAdmin) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-900 p-6 text-center">
+        <div className="max-w-md space-y-6">
+          <div className="w-20 h-20 bg-red-500/20 text-red-500 rounded-full flex items-center justify-center mx-auto mb-8">
+            <ShieldAlert size={40} />
+          </div>
+          <h1 className="text-3xl font-black text-white">Console Locked</h1>
+          <p className="text-slate-400">Under maintenance or locked by the administrator.</p>
+          <button onClick={() => setActiveStaff(null)} className="text-slate-600 text-xs font-bold uppercase tracking-widest mt-12 hover:text-white transition-colors">Back to Staff List</button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-40 select-none overflow-x-hidden">
+      <header className="bg-white border-b border-slate-200 p-4 sticky top-0 z-30 pt-[env(safe-area-inset-top)]">
+        <div className="max-w-7xl mx-auto flex justify-between items-center">
+          <div className="flex items-center gap-2">
+            <div className="w-10 h-10 bg-slate-900 rounded-xl flex items-center justify-center text-white">
+               <Zap size={24} className="fill-current" />
+            </div>
+            <div>
+              <h1 className="text-lg font-black leading-tight uppercase tracking-tighter">Zealay Motocorp</h1>
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Digital Performa</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 sm:gap-4">
+            {!isAdmin && activeStaff && (
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-100 rounded-full border border-slate-200">
+                <div className="w-5 h-5 bg-slate-900 rounded-full flex items-center justify-center text-[8px] text-white font-bold">{activeStaff.name.charAt(0)}</div>
+                <span className="hidden sm:inline text-[10px] font-black uppercase text-slate-600">{activeStaff.name}</span>
+              </div>
+            )}
+            {isAdmin ? (
+              <button onClick={() => setIsAdmin(false)} className="bg-red-50 text-red-600 px-4 py-2 rounded-xl flex items-center gap-2 font-bold text-xs"><LogOut size={16} /> Exit</button>
+            ) : (
+              <button onClick={() => setActiveStaff(null)} className="text-slate-400 text-xs font-bold uppercase hover:text-slate-900 transition-colors flex items-center gap-2"><LogOut size={12}/> Logout</button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto p-4 md:p-6 space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+        {isAdmin ? (
+          <div className="space-y-8">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+               <div className="bg-white p-6 rounded-[32px] border shadow-sm space-y-4">
+                  <h3 className="text-sm font-black flex items-center gap-2 uppercase tracking-widest text-slate-400"><Settings size={16}/> Security</h3>
+                  <div className="space-y-4">
+                    <div>
+                      <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 block mb-2">Master PIN</label>
+                      <div className="flex gap-2">
+                        <input 
+                          type="text" 
+                          id="new-pin-input"
+                          className="flex-1 p-3 bg-slate-50 rounded-xl border-none ring-1 ring-slate-100 font-bold"
+                          defaultValue={appSettings.adminPin}
+                        />
+                        <button 
+                          onClick={() => updateAppSetting('adminPin', document.getElementById('new-pin-input').value)}
+                          className="px-4 bg-slate-900 text-white rounded-xl font-bold text-xs"
+                        >Save</button>
+                      </div>
+                    </div>
+                    <div className={`p-4 rounded-2xl flex items-center justify-between transition-colors ${appSettings.isAppPublic ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
+                      <span className="text-xs font-black uppercase">{appSettings.isAppPublic ? 'App Online' : 'App Locked'}</span>
+                      <button onClick={() => updateAppSetting('isAppPublic', !appSettings.isAppPublic)} className="p-2 bg-white rounded-lg shadow-sm active:scale-90 transition-transform">
+                        {appSettings.isAppPublic ? <Eye size={16}/> : <EyeOff size={16}/>}
+                      </button>
+                    </div>
+                  </div>
+               </div>
+
+               <div className="bg-white p-6 rounded-[32px] border shadow-sm space-y-4 lg:col-span-2">
+                  <h3 className="text-sm font-black flex items-center gap-2 uppercase tracking-widest text-slate-400"><Users size={16}/> Staff Management</h3>
+                  <div className="flex gap-2">
+                    <input 
+                      type="text" 
+                      placeholder="Enter Staff Name" 
+                      className="flex-1 p-3 bg-slate-50 rounded-xl border-none ring-1 ring-slate-100 font-bold"
+                      value={newStaffName}
+                      onChange={e => setNewStaffName(e.target.value)}
+                    />
+                    <button 
+                      onClick={handleAddStaff}
+                      disabled={saving || !newStaffName}
+                      className="px-6 bg-blue-600 text-white rounded-xl font-bold text-xs flex items-center gap-2"
+                    >
+                      <UserPlus size={16} /> Add
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[200px] overflow-y-auto pr-2 custom-scrollbar">
+                    {staffList.map(staff => (
+                      <div key={staff.id} className="flex items-center justify-between p-3 bg-slate-50 rounded-2xl group">
+                        <div className="flex items-center gap-3">
+                          <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs ${staff.active ? 'bg-emerald-100 text-emerald-600' : 'bg-slate-200 text-slate-400'}`}>
+                            {staff.name.charAt(0)}
+                          </div>
+                          <div>
+                            <p className="text-sm font-bold">{staff.name}</p>
+                            <p className="text-[9px] font-black uppercase tracking-tighter opacity-40">{staff.active ? 'Active' : 'Deactivated'}</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button onClick={() => toggleStaffStatus(staff.id, staff.active)} className={`p-2 rounded-lg ${staff.active ? 'text-amber-600 hover:bg-amber-50' : 'text-emerald-600 hover:bg-emerald-50'}`}>
+                            {staff.active ? <UserX size={16} /> : <UserCheck size={16} />}
+                          </button>
+                          <button onClick={() => removeStaff(staff.id)} className="p-2 text-red-500 hover:bg-red-50 rounded-lg">
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+               </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {[
+                { id: 'bikes', label: 'Bikes Master', desc: 'Variant, Group, CC, ExS, RTO, Ins, URL, LAMC, SMC, BNP' },
+                { id: 'gma', label: 'GMA Master', desc: 'Group, PartCode, Name, Price' },
+                { id: 'warranty', label: 'EW Master', desc: 'CC, Label, Price' }
+              ].map(type => (
+                <div key={type.id} className="bg-white p-8 rounded-3xl border shadow-sm space-y-4">
+                  <h3 className="text-xl font-bold">{type.label}</h3>
+                  <p className="text-[10px] font-mono text-slate-400 leading-relaxed">{type.desc}</p>
+                  <input type="file" id={`csv-${type.id}`} hidden onChange={(e) => {
+                    const reader = new FileReader();
+                    reader.onload = (ev) => uploadData(type.id, ev.target.result);
+                    reader.readAsText(e.target.files[0]);
+                  }} />
+                  <button onClick={() => document.getElementById(`csv-${type.id}`).click()} className="w-full py-4 bg-slate-900 text-white rounded-2xl font-black hover:bg-slate-800 transition-all flex items-center justify-center gap-2" disabled={saving}>
+                    {saving ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16}/>} 
+                    Upload Master
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-4 space-y-6">
+              <section className="bg-white p-6 rounded-3xl border shadow-sm space-y-6">
+                <h2 className="text-sm font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                  <Settings size={16} /> Vehicle Selection
+                </h2>
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-500 ml-1">Platform Group</label>
+                    <select className="w-full p-4 bg-slate-50 border-none rounded-2xl ring-1 ring-slate-200 font-bold appearance-none" value={selectedGroup} onChange={e => setSelectedGroup(e.target.value)}>
+                      <option value="">Select Platform</option>
+                      {groups.map(g => <option key={g} value={g}>{g}</option>)}
+                    </select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-500 ml-1">Variant Name</label>
+                    <select className="w-full p-4 bg-slate-50 border-none rounded-2xl ring-1 ring-slate-200 font-bold appearance-none" value={selectedBikeId} onChange={e => setSelectedBikeId(e.target.value)}>
+                      <option value="">Select Model</option>
+                      {availableBikes.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                  </div>
+                </div>
+              </section>
+
+              {selectedBike && (
+                <>
+                  <section className="bg-white rounded-3xl overflow-hidden border shadow-sm group">
+                    <div className="relative aspect-[16/10] overflow-hidden bg-slate-100">
+                      <img src={selectedBike.image} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt={selectedBike.name} />
+                      <div className="absolute top-4 left-4">
+                        <span className="bg-slate-900/80 backdrop-blur text-white px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest">{selectedBike.cc}cc</span>
+                      </div>
+                    </div>
+                    <div className="p-6">
+                      <h3 className="text-2xl font-black tracking-tight">{selectedBike.name}</h3>
+                    </div>
+                  </section>
+                  <section className="bg-slate-900 text-white rounded-[32px] p-6 shadow-xl space-y-6">
+                    <h3 className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+                      <FileText size={16} /> Price Bifurcation
+                    </h3>
+                    <div className="space-y-3">
+                      <div className="flex justify-between text-sm">
+                        <span className="text-slate-400 font-bold">Ex-Showroom</span>
+                        <span className="font-bold">{formatCurrency(selectedBike.exShowroom)}</span>
+                      </div>
+                      <div className="flex justify-between text-sm">
+                        <span className="text-slate-400 font-bold">RTO & Reg.</span>
+                        <span className="font-bold">{formatCurrency(selectedBike.rto)}</span>
+                      </div>
+                      <div className="flex justify-between text-sm pb-3 border-b border-white/10">
+                        <span className="text-slate-400 font-bold">Insurance (5Y)</span>
+                        <span className="font-bold">{formatCurrency(selectedBike.insurance)}</span>
+                      </div>
+                      {selectedGmaItems.length > 0 && (
+                        <div className="flex justify-between text-sm text-blue-400">
+                          <span className="font-bold">Accessories (GMA)</span>
+                          <span className="font-bold">+{formatCurrency(gmaTotal)}</span>
+                        </div>
+                      )}
+                      {selectedWarranty && (
+                        <div className="flex justify-between text-sm text-emerald-400">
+                          <span className="font-bold">Extended Warranty</span>
+                          <span className="font-bold">+{formatCurrency(warrantyPrice)}</span>
+                        </div>
+                      )}
+                      {addons.lamc && <div className="flex justify-between text-sm text-amber-400"><span className="font-bold">LAMC</span><span>+{formatCurrency(selectedBike.lamcPrice)}</span></div>}
+                      {addons.smc && <div className="flex justify-between text-sm text-amber-400"><span className="font-bold">SMC</span><span>+{formatCurrency(selectedBike.smcPrice)}</span></div>}
+                      {addons.bnp && <div className="flex justify-between text-sm text-amber-400"><span className="font-bold">BNP</span><span>+{formatCurrency(selectedBike.bnpPrice)}</span></div>}
+                      <div className="pt-4 flex justify-between items-end">
+                        <div>
+                          <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Total On-Road</p>
+                          <h4 className="text-3xl font-black">{formatCurrency(finalOnRoad)}</h4>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </>
+              )}
+            </div>
+
+            <div className="lg:col-span-8 space-y-6">
+              {!selectedBike ? (
+                <div className="bg-white h-[600px] flex flex-col items-center justify-center p-12 text-center rounded-[40px] border border-dashed border-slate-300">
+                  <div className="w-24 h-24 bg-slate-50 rounded-full flex items-center justify-center mb-6 text-slate-200">
+                    <Package size={40} />
+                  </div>
+                  <h3 className="text-xl font-bold text-slate-400">Select model to start</h3>
+                </div>
+              ) : (
+                <>
+                  <section className="bg-white p-6 sm:p-8 rounded-[40px] border shadow-sm">
+                    <h2 className="text-2xl font-black tracking-tight mb-8 flex items-center gap-3"><Zap size={24} /> Service Packages</h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      {[
+                        { id: 'lamc', label: 'LAMC', desc: 'Maintenance', price: selectedBike.lamcPrice },
+                        { id: 'smc', label: 'SMC', desc: 'Service Plus', price: selectedBike.smcPrice },
+                        { id: 'bnp', label: 'BNP', desc: 'Special Benefits', price: selectedBike.bnpPrice },
+                      ].map(pkg => (
+                        <button key={pkg.id} onClick={() => setAddons(prev => ({...prev, [pkg.id]: !prev[pkg.id]}))} className={`p-6 rounded-3xl border-2 text-left transition-all active:scale-95 ${addons[pkg.id] ? 'border-amber-500 bg-amber-50/50 shadow-lg' : 'border-slate-100 bg-slate-50/30'}`}>
+                          <div className={`w-8 h-8 rounded-xl flex items-center justify-center mb-4 ${addons[pkg.id] ? 'bg-amber-500 text-white' : 'bg-slate-200 text-slate-400'}`}>
+                             {addons[pkg.id] ? <CheckCircle2 size={20} /> : <PlusCircle size={20} />}
+                          </div>
+                          <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">{pkg.label}</div>
+                          <div className="text-lg font-black text-slate-900">{formatCurrency(pkg.price || 0)}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                  <section className="bg-white p-6 sm:p-8 rounded-[40px] border shadow-sm">
+                    <h2 className="text-2xl font-black tracking-tight mb-8 flex items-center gap-3"><Shield size={24} /> Extended Warranty</h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <button onClick={() => setAddons(p => ({...p, warrantyId: 'none'}))} className={`p-6 rounded-3xl border-2 text-left transition-all active:scale-95 ${addons.warrantyId === 'none' ? 'border-emerald-600 bg-emerald-50/50' : 'border-slate-100 bg-slate-50/30'}`}>
+                        <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Standard</div>
+                        <div className="text-sm font-black text-slate-900">Company Warranty</div>
+                      </button>
+                      {bikeWarrantyOptions.map(war => (
+                        <button key={war.id} onClick={() => setAddons(p => ({...p, warrantyId: war.id}))} className={`p-6 rounded-3xl border-2 text-left transition-all active:scale-95 ${addons.warrantyId === war.id ? 'border-emerald-600 bg-emerald-50/50 shadow-lg' : 'border-slate-100 bg-slate-50/30'}`}>
+                          <div className="text-[10px] font-black text-emerald-600 uppercase tracking-widest mb-2">{war.label}</div>
+                          <div className="text-lg font-black text-slate-900">{formatCurrency(war.price)}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                  <section className="bg-white p-6 sm:p-8 rounded-[40px] border shadow-sm">
+                    <div className="flex justify-between items-center mb-8">
+                       <h2 className="text-2xl font-black tracking-tight flex items-center gap-3"><Wrench size={24} /> Accessories</h2>
+                       <span className="text-xs font-bold px-3 py-1 bg-slate-100 rounded-full text-slate-500 uppercase tracking-widest">{selectedGmaCodes.length}</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {bikeGmaItems.map(item => (
+                        <button 
+                          key={item.partCode} 
+                          onClick={() => setSelectedGmaCodes(prev => prev.includes(item.partCode) ? prev.filter(c => c !== item.partCode) : [...prev, item.partCode])}
+                          className={`p-5 rounded-3xl border-2 transition-all active:scale-95 flex flex-col gap-3 text-left ${selectedGmaCodes.includes(item.partCode) ? 'border-blue-600 bg-blue-900 text-white shadow-xl' : 'border-slate-100 bg-slate-50/50 hover:border-slate-200'}`}
+                        >
+                          <div className="flex justify-between items-start">
+                             <div className={`w-8 h-8 rounded-full flex items-center justify-center ${selectedGmaCodes.includes(item.partCode) ? 'bg-white text-blue-900' : 'bg-slate-200 text-slate-400'}`}>
+                               {selectedGmaCodes.includes(item.partCode) ? <CheckCircle2 size={20} /> : <PlusCircle size={20} />}
+                             </div>
+                             <span className={`text-lg font-black font-mono ${selectedGmaCodes.includes(item.partCode) ? 'text-white' : 'text-slate-900'}`}>{formatCurrency(item.price)}</span>
+                          </div>
+                          <div>
+                            <span className="text-sm font-bold block mb-0.5 line-clamp-1">{item.name}</span>
+                            <span className={`text-[10px] font-black uppercase tracking-widest ${selectedGmaCodes.includes(item.partCode) ? 'text-blue-300/60' : 'text-slate-400'}`}>{item.partCode}</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {showLoginModal && <LoginModal pinInput={pinInput} setPinInput={setPinInput} onClose={() => setShowLoginModal(false)} onLogin={handleAdminLogin} />}
+
+      {!isAdmin && selectedBike && (
+        <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-xl border-t border-slate-200 p-6 z-40 shadow-[0_-10px_40px_-15px_rgba(0,0,0,0.1)] pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-6">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-8 text-center sm:text-left">
+               <div>
+                  <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Base Vehicle</p>
+                  <p className="text-lg font-bold text-slate-900">{formatCurrency(basicTotal)}</p>
+               </div>
+               <div className="sm:border-l sm:border-slate-200 sm:pl-8">
+                  <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Net Payable</p>
+                  <h2 className="text-3xl font-black text-slate-900 leading-none">{formatCurrency(finalOnRoad)}</h2>
+               </div>
+            </div>
+            <button className="w-full sm:w-auto px-10 py-5 bg-slate-900 text-white font-black rounded-3xl shadow-xl flex items-center justify-center gap-3 active:scale-95 group transition-transform">
+              <Save size={20} className="group-active:animate-pulse" /> Save Quotation
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LoginModal({ pinInput, setPinInput, onClose, onLogin }) {
+  return (
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-[40px] p-10 w-full max-w-sm text-center shadow-2xl animate-in fade-in zoom-in duration-200">
+        <h3 className="font-black text-2xl mb-8 text-slate-900 tracking-tight">Console PIN</h3>
+        <input 
+          type="password" 
+          placeholder="••••" 
+          maxLength={4}
+          value={pinInput} 
+          inputMode="numeric"
+          pattern="[0-9]*"
+          onChange={e => setPinInput(e.target.value)} 
+          className="w-full text-center text-5xl font-black p-6 border-none bg-slate-50 rounded-3xl mb-8 tracking-[0.2em] focus:ring-2 focus:ring-slate-900 outline-none" 
+          autoFocus 
+        />
+        <div className="flex gap-4">
+          <button onClick={onClose} className="flex-1 font-bold text-slate-400 text-sm">Cancel</button>
+          <button onClick={onLogin} className="flex-1 py-4 bg-slate-900 text-white font-black rounded-3xl active:scale-95 transition-transform">Unlock</button>
+        </div>
+      </div>
+    </div>
+  );
+}
